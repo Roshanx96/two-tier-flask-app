@@ -1,103 +1,133 @@
+
 pipeline {
     agent any
 
+    // ==========================================
+    // GLOBAL ENVIRONMENT VARIABLES
+    // ==========================================
     environment {
         GITHUB_CREDENTIALS = 'Github-cred'
-        DOCKER_CREDENTIALS = 'Dockerhub-cred'   
-        DOCKERHUB_USERNAME = 'roshanx' 
+        DOCKER_CREDENTIALS = 'Dockerhub-cred'
+
+        DOCKERHUB_USERNAME = 'roshanx'
         GITHUB_REPO = 'https://github.com/Roshanx96/two-tier-flask-app.git'
+
+        IMAGE_NAME = 'flask-app'
+        IMAGE_TAG = "${BUILD_NUMBER}"
+
+        SONAR_PROJECT_KEY = 'flask-app'
+        SONAR_PROJECT_NAME = 'Flask Application'
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(
+            numToKeepStr: '10',
+            artifactNumToKeepStr: '5'
+        ))
+        timeout(time: 30, unit: 'MINUTES')
     }
 
     stages {
 
+        // ==========================================
+        // 1. CHECKOUT SOURCE CODE
+        // ==========================================
         stage('Checkout Code') {
             steps {
-                git branch: 'main', credentialsId: "${env.GITHUB_CREDENTIALS}", url: "${env.GITHUB_REPO}"
+                git branch: 'main',
+                    credentialsId: "${GITHUB_CREDENTIALS}",
+                    url: "${GITHUB_REPO}"
+
+                sh 'git log -1 --oneline'
             }
         }
 
+        // ==========================================
+        // 2. PARALLEL SECURITY SCANS
+        // ==========================================
         stage('Security Scans') {
             parallel {
+
                 stage('Trivy Filesystem Scan') {
                     steps {
-                        sh 'trivy fs . --exit-code 1 --severity HIGH,CRITICAL || true'
+                        sh '''
+                            trivy fs . \
+                            --exit-code 1 \
+                            --severity HIGH,CRITICAL \
+                            --format table \
+                            --output trivy-fs-report.txt || true
+                        '''
+                    }
+                    post {
+                        always {
+                            archiveArtifacts(
+                                artifacts: 'trivy-fs-report.txt',
+                                allowEmptyArchive: true
+                            )
+                        }
                     }
                 }
+
                 stage('OWASP Dependency Check') {
-                steps {
-                script {
-                    /* 1. LOAD THE TOOL
-                       We use the specific name 'OWASP-Dependency-Check' that you configured
-                       in Manage Jenkins > Tools. This sets the path to the executable.
-                    */
-                    def depCheckHome = tool 'OWASP-Dependency-Check'
-                    
-                    /* 2. RUN THE SCAN
-                       - --project flask-app: Sets the name of the project in the report.
-                       - --scan .: Scans the current directory.
-                       - --format ALL: Generates XML (required for Jenkins Sidebar) AND HTML (for download).
-                       - (Removed --noupdate): Allows the tool to download the vulnerability database.
-                    */
-                    sh "${depCheckHome}/bin/dependency-check.sh --project flask-app --scan . --format ALL"
+                    steps {
+                        script {
+                            def depCheckHome =
+                                tool 'OWASP-Dependency-Check'
+
+                            sh """
+                                ${depCheckHome}/bin/dependency-check.sh \
+                                --project flask-app \
+                                --scan . \
+                                --format ALL
+                            """
+                        }
+                    }
+                    post {
+                        always {
+                            dependencyCheckPublisher(
+                                pattern: 'dependency-check-report.xml'
+                            )
+
+                            archiveArtifacts(
+                                artifacts: 'dependency-check-report.html',
+                                allowEmptyArchive: true
+                            )
+                        }
+                    }
                 }
             }
-            post {
-                always {
-                    /* 3. PUBLISH TO SIDEBAR
-                       This reads the 'dependency-check-report.xml' file generated above
-                       and creates the "Dependency-Check" link/graph on the Jenkins sidebar.
-                    */
-                    dependencyCheckPublisher pattern: 'dependency-check-report.xml'
-                    
-                    /* 4. ARCHIVE ARTIFACTS
-                       This saves the 'dependency-check-report.html' file so you can 
-                       download it manually from the "Build Artifacts" section.
-                    */
-                    archiveArtifacts allowEmptyArchive: true, artifacts: 'dependency-check-report.html'
-                }
-               }
-             }
-           }
         }
 
+        // ==========================================
+        // 3. SONARQUBE CODE ANALYSIS
+        // ==========================================
         stage('SonarQube Analysis') {
             steps {
                 script {
-                    /* 1. TOOL DEFINITION
-                       We manually define the scanner home because the 'tools {}' block 
-                       doesn't work with some plugin versions. 
-                       'SonarScanner' must match the Name in Manage Jenkins > Tools.
-                    */
-                    def scannerHome = tool name: 'SonarScanner', type: 'hudson.plugins.sonar.SonarRunnerInstallation'
-                    
-                    /* 2. SERVER CONNECTION
-                       withSonarQubeEnv('SonarQube'):
-                       - 'SonarQube' matches the Name in Manage Jenkins > System.
-                       - This automatically injects:
-                            $SONAR_HOST_URL (Server URL)
-                            $SONAR_AUTH_TOKEN (Login Token)
-                       - You DO NOT need to pass -Dsonar.host.url manually.
-                    */
+                    def scannerHome = tool(
+                        name: 'SonarScanner',
+                        type: 'hudson.plugins.sonar.SonarRunnerInstallation'
+                    )
+
                     withSonarQubeEnv('SonarQube') {
-                        
-                        /* 3. THE SCAN COMMAND
-                           -Dsonar.projectKey:  Unique ID for this project in SonarQube (Required).
-                           -Dsonar.projectName: Friendly name displayed on the dashboard (Optional).
-                           -Dsonar.sources:     Where the code is located. '.' means current directory (Required).
-                        */
                         sh """
-                        ${scannerHome}/bin/sonar-scanner \
-                        -Dsonar.projectKey=flask-app \
-                        -Dsonar.projectName='Flask Application' \
-                        -Dsonar.sources=.
+                            ${scannerHome}/bin/sonar-scanner \
+                            -Dsonar.projectKey=${SONAR_PROJECT_KEY} \
+                            -Dsonar.projectName='${SONAR_PROJECT_NAME}' \
+                            -Dsonar.sources=. \
+                            -Dsonar.exclusions='**/.git/**,**/.venv/**,**/venv/**'
                         """
                     }
                 }
             }
         }
 
-
-        stage('Wait for SonarQube Quality Gate') {
+        // ==========================================
+        // 4. QUALITY GATE
+        // ==========================================
+        stage('SonarQube Quality Gate') {
             steps {
                 timeout(time: 5, unit: 'MINUTES') {
                     waitForQualityGate abortPipeline: true
@@ -105,37 +135,137 @@ pipeline {
             }
         }
 
+        // ==========================================
+        // 5. DOCKER IMAGE BUILD
+        // ==========================================
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    docker build \
+                    -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG} \
+                    -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest \
+                    .
+                '''
+            }
+        }
+
+        // ==========================================
+        // 6. DOCKER IMAGE SECURITY SCAN
+        // ==========================================
+        stage('Trivy Image Scan') {
+            steps {
+                sh '''
+                    trivy image \
+                    --exit-code 1 \
+                    --severity HIGH,CRITICAL \
+                    --format table \
+                    --output trivy-image-report.txt \
+                    ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG} || true
+                '''
+            }
+            post {
+                always {
+                    archiveArtifacts(
+                        artifacts: 'trivy-image-report.txt',
+                        allowEmptyArchive: true
+                    )
+                }
+            }
+        }
+
+        // ==========================================
+        // 7. DOCKER HUB LOGIN
+        // ==========================================
         stage('Docker Login') {
             steps {
-                withCredentials([usernamePassword(credentialsId: "${env.DOCKER_CREDENTIALS}", usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: "${DOCKER_CREDENTIALS}",
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
                     sh '''
-                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+                        echo "$DOCKER_PASS" |
+                        docker login -u "$DOCKER_USER" --password-stdin
                     '''
                 }
             }
         }
 
-        stage('Build & Push Image') {
+        // ==========================================
+        // 8. PUSH IMAGE TO DOCKER HUB
+        // ==========================================
+        stage('Push Docker Image') {
             steps {
                 sh '''
-                    docker build -t $DOCKERHUB_USERNAME/flask-app:latest .
-                    docker push $DOCKERHUB_USERNAME/flask-app:latest
+                    docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}
+                    docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest
                 '''
             }
         }
-        stage('Run Docker Containers'){
-            steps{
+
+        // ==========================================
+        // 9. DEPLOY USING DOCKER COMPOSE
+        // ==========================================
+        stage('Deploy Application') {
+            steps {
                 sh '''
-                    docker-compose down || true 
-                    docker-compose up -d --build 
+                    docker compose down || true
+
+                    docker compose up -d \
+                    --pull never \
+                    --no-build
+                '''
+            }
+        }
+
+        // ==========================================
+        // 10. DEPLOYMENT VERIFICATION
+        // ==========================================
+        stage('Verify Deployment') {
+            steps {
+                sh '''
+                    echo "Checking running containers..."
+
+                    docker compose ps
+
+                    echo "Checking Flask health..."
+
+                    for i in $(seq 1 12); do
+                        if curl -fsS http://localhost:5000/health; then
+                            echo "Flask application is healthy!"
+                            exit 0
+                        fi
+
+                        echo "Waiting for Flask application..."
+                        sleep 5
+                    done
+
+                    echo "Flask application health check failed!"
+                    docker compose logs --tail=100
+                    exit 1
                 '''
             }
         }
     }
 
+    // ==========================================
+    // POST BUILD ACTIONS
+    // ==========================================
     post {
+        success {
+            echo "Flask Application CI/CD Pipeline Successful!"
+            echo "Docker Image: ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}"
+        }
+
         failure {
-           echo "❌ Flask-app CI Pipeline Failed"
+            echo "Flask Application CI/CD Pipeline Failed!"
+        }
+
+        always {
+            sh 'docker logout || true'
+            echo "Pipeline execution completed."
         }
     }
 }
