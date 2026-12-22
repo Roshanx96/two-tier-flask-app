@@ -17,6 +17,12 @@ pipeline {
 
         SONAR_PROJECT_KEY = 'flask-app'
         SONAR_PROJECT_NAME = 'Flask Application'
+
+        // MAIN BRANCH CONFIGURATION
+        DEPLOYMENT_ENV = 'production'
+        APP_PORT = '5000'
+        REPLICAS = '3'
+        NOTIFICATION_EMAIL = 'devops-team@gmail.com'
     }
 
     options {
@@ -135,6 +141,70 @@ pipeline {
             }
         }
 
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    docker build \
+                    -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG} \
+                    -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest \
+                    .
+                '''
+            }
+        }
+
+        stage('Trivy Image Scan') {
+            steps {
+                sh '''
+                    trivy image \
+                    --exit-code 1 \
+                    --severity HIGH,CRITICAL \
+                    --format table \
+                    --output trivy-image-report.txt \
+                    ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG} || true
+                '''
+            }
+            post {
+                always {
+                    archiveArtifacts(
+                        artifacts: 'trivy-image-report.txt',
+                        allowEmptyArchive: true
+                    )
+                }
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    docker build \
+                    -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG} \
+                    -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest \
+                    .
+                '''
+            }
+        }
+
+        stage('Trivy Image Scan') {
+            steps {
+                sh '''
+                    trivy image \
+                    --exit-code 1 \
+                    --severity HIGH,CRITICAL \
+                    --format table \
+                    --output trivy-image-report.txt \
+                    ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG} || true
+                '''
+            }
+            post {
+                always {
+                    archiveArtifacts(
+                        artifacts: 'trivy-image-report.txt',
+                        allowEmptyArchive: true
+                    )
+                }
+            }
+        }
+
         // ==========================================
         // 5. DOCKER IMAGE BUILD
         // ==========================================
@@ -211,6 +281,8 @@ pipeline {
         stage('Deploy Application') {
             steps {
                 sh '''
+                    echo "Deploying to Production Environment"
+
                     docker compose down || true
 
                     docker compose up -d \
@@ -220,29 +292,19 @@ pipeline {
             }
         }
 
-        // ==========================================
-        // 10. DEPLOYMENT VERIFICATION
-        // ==========================================
         stage('Verify Deployment') {
             steps {
                 sh '''
-                    echo "Checking running containers..."
-
                     docker compose ps
 
-                    echo "Checking Flask health..."
-
                     for i in $(seq 1 12); do
-                        if curl -fsS http://localhost:5000/health; then
-                            echo "Flask application is healthy!"
+                        if curl -fsS http://localhost:${APP_PORT}/health; then
+                            echo "Production application is healthy!"
                             exit 0
                         fi
-
-                        echo "Waiting for Flask application..."
                         sleep 5
                     done
 
-                    echo "Flask application health check failed!"
                     docker compose logs --tail=100
                     exit 1
                 '''
@@ -255,17 +317,24 @@ pipeline {
     // ==========================================
     post {
         success {
+            echo "Production Flask Application Deployed Successfully!"
+            echo "Environment: ${DEPLOYMENT_ENV}"
+            echo "Replicas: ${REPLICAS}"
+            echo "Docker Image: ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}"
+        }
+
+        success {
             echo "Flask Application CI/CD Pipeline Successful!"
             echo "Docker Image: ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}"
         }
 
         failure {
-            echo "Flask Application CI/CD Pipeline Failed!"
+            echo "Production Flask Pipeline Failed!"
         }
 
         always {
             sh 'docker logout || true'
-            echo "Pipeline execution completed."
+            echo "Production Pipeline Execution Completed."
         }
     }
 }
