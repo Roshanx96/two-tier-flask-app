@@ -1,14 +1,33 @@
+
 apiVersion: v1
 kind: Service
+
 metadata:
   name: flask-service
+  namespace: default
+  labels:
+    app: flask-app
+    environment: production
+    managed-by: kubernetes
+
 spec:
+  type: NodePort
+
+  # Select Flask application pods
   selector:
     app: flask-app
+
+  # Service networking configuration
   ports:
-  - protocol: TCP
+  - name: http
+    protocol: TCP
     port: 80
-    targetPort: 5000
-    nodePort: 31000  
-  type: NodePort
+    targetPort: flask-port
+    nodePort: 31000
+
+  # Session affinity
+  sessionAffinity: None
+
+  # Traffic distribution
+  internalTrafficPolicy: Cluster
 

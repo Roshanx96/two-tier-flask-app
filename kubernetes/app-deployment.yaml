@@ -1,40 +1,131 @@
+
 apiVersion: apps/v1
 kind: Deployment
+
 metadata:
   name: flask-app-deployment
+  namespace: default
+  labels:
+    app: flask-app
+    environment: production
+    managed-by: kubernetes
+
 spec:
-  replicas: 1
+  replicas: 3
+
+  # Deployment update strategy
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  # Keep old ReplicaSets for rollback
+  revisionHistoryLimit: 5
+  minReadySeconds: 10
+  progressDeadlineSeconds: 600
+
   selector:
     matchLabels:
       app: flask-app
+
   template:
     metadata:
       labels:
         app: flask-app
+        environment: production
+
     spec:
+      # Container restart policy
+      restartPolicy: Always
+
+      # Graceful shutdown
+      terminationGracePeriodSeconds: 30
+
       containers:
       - name: flask-container
-        image: roshanx/flask-app:latest
+        image: roshanx/flask-app:v1.0.0
+        imagePullPolicy: IfNotPresent
+
         ports:
-        - containerPort: 5000
+        - name: flask-port
+          containerPort: 5000
+          protocol: TCP
+
+        # Environment variables
         env:
         - name: MYSQL_HOST
           valueFrom:
             configMapKeyRef:
               name: app-config
               key: MYSQL_HOST
+
         - name: MYSQL_USER
           valueFrom:
             configMapKeyRef:
               name: app-config
               key: MYSQL_USER
+
         - name: MYSQL_DB
           valueFrom:
             configMapKeyRef:
               name: app-config
               key: MYSQL_DB
+
         - name: MYSQL_PASSWORD
           valueFrom:
             secretKeyRef:
               name: app-secret
               key: MYSQL_PASSWORD
+
+        # Resource management
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+
+        # Startup probe
+        startupProbe:
+          httpGet:
+            path: /health
+            port: flask-port
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 30
+
+        # Readiness probe
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: flask-port
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 2
+          failureThreshold: 3
+
+        # Liveness probe
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: flask-port
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 3
+
+        # Security settings
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+
+      # Pod-level security
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
