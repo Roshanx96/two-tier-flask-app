@@ -1,49 +1,122 @@
-version: "3.8"
+
+name: flask-mysql-project
 
 services:
+
+  # ==========================================
+  # 1. MYSQL DATABASE SERVICE
+  # ==========================================
   mysql:
-    image: mysql:5.7
-    container_name: mysql
+    image: mysql:8.0
+    container_name: mysql-container
+
     environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: devops
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DB}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+
     volumes:
-      - mysql_data:/var/lib/mysql                   # ✅ Named volume used hereee
-      - ./message.sql:/docker-entrypoint-initdb.d/message.sql
+      # Persistent database storage
+      - mysql_data:/var/lib/mysql
+
+      # Initialize database during first startup
+      - ./message.sql:/docker-entrypoint-initdb.d/message.sql:ro
+
     networks:
-      - twotier
+      - backend-network
+
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h localhost -uroot -p"$${MYSQL_ROOT_PASSWORD}" --silent
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 60s
 
+    restart: unless-stopped
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ==========================================
+  # 2. FLASK APPLICATION SERVICE
+  # ==========================================
   flask-app:
-    image: roshanx/flask-app:latest
-    container_name: flask-app
+    image: roshanx/flask-app:v2.0.0
+    container_name: flask-container
+
+    build:
+      context: .
+      dockerfile: Dockerfile
+
     ports:
       - "5000:5000"
+
     environment:
       MYSQL_HOST: mysql
-      MYSQL_USER: root
-      MYSQL_PASSWORD: root
-      MYSQL_DB: devops
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_DB: ${MYSQL_DB}
+
+      PYTHONUNBUFFERED: "1"
+
     depends_on:
-      - mysql
+      mysql:
+        condition: service_healthy
+
     networks:
-      - twotier
-    restart: always
+      - frontend-network
+      - backend-network
+
+    restart: unless-stopped
+
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:5000/health || exit 1"]
-      interval: 10s
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"
+      interval: 15s
       timeout: 5s
-      retries: 5
+      retries: 3
       start_period: 30s
 
+    security_opt:
+      - no-new-privileges:true
+
+    read_only: true
+
+    tmpfs:
+      - /tmp
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# ==========================================
+# NETWORK CONFIGURATION
+# ==========================================
 networks:
-  twotier:
+  frontend-network:
     driver: bridge
 
+  backend-network:
+    driver: bridge
+    internal: true
+
+# ==========================================
+# PERSISTENT VOLUME CONFIGURATION
+# ==========================================
 volumes:
-  mysql_data:                                       # ✅ Declare the named volume here
+  mysql_data:
+    driver: local
